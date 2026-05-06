@@ -1,0 +1,55 @@
+networks:
+  custom_network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.81.0/24
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    hostname: clickhouse
+    ports:
+      - 8123:8123
+      - 9000:9000
+      - 9009:9009
+    environment:
+      - CLICKHOUSE_DB=dhis2
+      - CLICKHOUSE_USER=default
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - ./config/users.d:/etc/clickhouse-server/users.d:ro
+      - clickhouse-data:/var/lib/clickhouse
+      - clickhouse-log:/var/log/clickhouse-server
+    networks:
+      custom_network:
+        ipv4_address: 172.20.81.2
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8123/ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Forwards 127.0.0.1:5432 (as seen from inside the ClickHouse container) to
+  # the host's Postgres. DHIS2 takes its own connection.url verbatim and writes
+  # the hostname into the pg_dhis named collection used by ClickHouse for
+  # federated reads. With this sidecar, DHIS2 can keep using
+  # connection.url=jdbc:postgresql://localhost:5432/dhis and ClickHouse will
+  # still reach the host's Postgres.
+  pg-tunnel:
+    image: alpine/socat:1.8.0.0
+    network_mode: "service:clickhouse"
+    command: ["TCP4-LISTEN:5432,fork,reuseaddr,bind=127.0.0.1", "TCP4:host.docker.internal:5432"]
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  clickhouse-data:
+  clickhouse-log:
